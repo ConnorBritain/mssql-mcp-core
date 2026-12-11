@@ -1,8 +1,9 @@
 import { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createRequest } from "../transactions/TransactionManager.js";
-import { quoteName, quoteQualified, InvalidIdentifierError } from "../security/sqlIdentifier.js";
+import { quoteName, InvalidIdentifierError } from "../security/sqlIdentifier.js";
 import { buildWhereClause, InvalidFilterError, SUPPORTED_OPERATORS } from "../security/whereFilter.js";
 import { filterRecordColumns, tableReference, validateColumnNames } from "../security/columnPolicy.js";
+import { DATABASE_PROPERTY, DatabaseAccessError, resolveTargetTable } from "../security/targetTable.js";
 
 export class UpdateDataTool implements Tool {
   [key: string]: any;
@@ -47,6 +48,7 @@ export class UpdateDataTool implements Tool {
         type: "number",
         description: "Maximum number of rows allowed to update. Defaults to 1000 for safety.",
       },
+      database: DATABASE_PROPERTY,
       environment: {
         type: "string",
         description: "Optional environment name to target",
@@ -98,12 +100,15 @@ export class UpdateDataTool implements Tool {
       const countRequest = createRequest(params);
       let whereBody: string;
       try {
-        table = quoteQualified(tableName);
         Object.keys(updates).forEach((key) => quoteName(key)); // reject malicious column names
         whereBody = buildWhereClause(countRequest, filters, matchType ?? "all");
+        table = (await resolveTargetTable(params, tableName)).table;
       } catch (e) {
         if (e instanceof InvalidIdentifierError || e instanceof InvalidFilterError) {
           return { success: false, message: e.message, error: "INVALID_REQUEST" };
+        }
+        if (e instanceof DatabaseAccessError) {
+          return { success: false, message: e.message, error: e.code };
         }
         throw e;
       }

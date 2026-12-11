@@ -1,7 +1,8 @@
 import { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createRequest } from "../transactions/TransactionManager.js";
-import { quoteName, quoteQualified, InvalidIdentifierError } from "../security/sqlIdentifier.js";
+import { quoteName, InvalidIdentifierError } from "../security/sqlIdentifier.js";
 import { tableReference, validateColumnNames } from "../security/columnPolicy.js";
+import { DATABASE_PROPERTY, DatabaseAccessError, resolveTargetTable } from "../security/targetTable.js";
 export class InsertDataTool implements Tool {
   [key: string]: any;
   name = "insert_data";
@@ -13,6 +14,7 @@ export class InsertDataTool implements Tool {
         type: "string", 
         description: "Name of the table to insert data into" 
       },
+      database: DATABASE_PROPERTY,
       environment: {
         type: "string",
         description: "Optional environment name to target.",
@@ -69,11 +71,14 @@ export class InsertDataTool implements Tool {
       let table: string;
       let columns: string;
       try {
-        table = quoteQualified(tableName);
         columns = firstRecordColumns.map(quoteName).join(", ");
+        table = (await resolveTargetTable(params, tableName)).table;
       } catch (e) {
         if (e instanceof InvalidIdentifierError) {
           return { success: false, message: e.message, error: "INVALID_REQUEST" };
+        }
+        if (e instanceof DatabaseAccessError) {
+          return { success: false, message: e.message, error: e.code };
         }
         throw e;
       }

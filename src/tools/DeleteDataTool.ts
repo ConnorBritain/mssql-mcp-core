@@ -1,8 +1,9 @@
 import { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createRequest } from "../transactions/TransactionManager.js";
-import { quoteQualified, InvalidIdentifierError } from "../security/sqlIdentifier.js";
+import { InvalidIdentifierError } from "../security/sqlIdentifier.js";
 import { buildWhereClause, InvalidFilterError, SUPPORTED_OPERATORS } from "../security/whereFilter.js";
 import { filterRecordColumns, tableReference, validateColumnNames } from "../security/columnPolicy.js";
+import { DATABASE_PROPERTY, DatabaseAccessError, resolveTargetTable } from "../security/targetTable.js";
 
 export class DeleteDataTool implements Tool {
   [key: string]: any;
@@ -17,6 +18,7 @@ export class DeleteDataTool implements Tool {
         type: "string",
         description: "Name of the table to delete from (optionally schema-qualified, e.g. 'dbo.Orders').",
       },
+      database: DATABASE_PROPERTY,
       filters: {
         type: "array",
         description:
@@ -83,11 +85,14 @@ export class DeleteDataTool implements Tool {
       const countRequest = createRequest(params);
       let whereBody: string;
       try {
-        table = quoteQualified(tableName);
         whereBody = buildWhereClause(countRequest, filters, matchType ?? "all");
+        table = (await resolveTargetTable(params, tableName)).table;
       } catch (e) {
         if (e instanceof InvalidIdentifierError || e instanceof InvalidFilterError) {
           return { success: false, message: e.message, error: "INVALID_REQUEST" };
+        }
+        if (e instanceof DatabaseAccessError) {
+          return { success: false, message: e.message, error: e.code };
         }
         throw e;
       }

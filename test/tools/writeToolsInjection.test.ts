@@ -9,21 +9,35 @@ const h = vi.hoisted(() => {
     inputs: [] as { name: string; value: unknown }[],
     count: 1,
   };
-  const make = () => ({
-    input(name: string, value: unknown) {
-      state.inputs.push({ name, value });
-      return this;
-    },
-    async query(sql: string) {
-      state.queries.push(sql);
-      return { recordset: [{ affectedRows: state.count }], rowsAffected: [state.count] };
-    },
-  });
+  // The target-database lookup (sys.databases) answers "exists" and is left out of the record.
+  const make = () => {
+    let dbName: unknown;
+    return {
+      input(name: string, ...rest: unknown[]) {
+        const value = rest[rest.length - 1];
+        if (name === "dbName") dbName = value;
+        else state.inputs.push({ name, value });
+        return this;
+      },
+      async query(sql: string) {
+        if (sql.includes("sys.databases")) return { recordset: [{ name: dbName }] };
+        state.queries.push(sql);
+        return { recordset: [{ affectedRows: state.count }], rowsAffected: [state.count] };
+      },
+    };
+  };
   return { state, make };
 });
 
 vi.mock("../../src/transactions/TransactionManager.js", () => ({
   createRequest: () => h.make(),
+}));
+
+vi.mock("../../src/config/EnvironmentManager.js", () => ({
+  getEnvironmentManager: async () => ({
+    getEnvironment: () => ({ name: "test", database: "AppDb" }),
+    isDatabaseAllowed: () => ({ allowed: true }),
+  }),
 }));
 
 import { UpdateDataTool } from "../../src/tools/UpdateDataTool.js";
@@ -91,7 +105,7 @@ describe("update_data — injection is rejected before any query runs", () => {
     });
     expect(res.needsConfirmation).toBe(true);
     const countSql = h.state.queries[0];
-    expect(countSql).toContain("FROM [dbo].[Orders]");
+    expect(countSql).toContain("FROM [AppDb].[dbo].[Orders]");
     expect(countSql).toContain("WHERE [status] = @w_0");
     expect(countSql).not.toContain("archived"); // value is bound, not in the SQL text
     expect(h.state.inputs).toContainEqual({ name: "w_0", value: "archived" });
@@ -132,7 +146,7 @@ describe("delete_data — injection is rejected before any query runs", () => {
       pool: {},
     });
     expect(res.needsConfirmation).toBe(true);
-    expect(h.state.queries[0]).toContain("FROM [Orders] WHERE [id] IN (@w_0, @w_1)");
+    expect(h.state.queries[0]).toContain("FROM [AppDb].[Orders] WHERE [id] IN (@w_0, @w_1)");
     expect(h.state.inputs).toContainEqual({ name: "w_0", value: 1 });
     expect(h.state.inputs).toContainEqual({ name: "w_1", value: 2 });
   });
@@ -162,7 +176,7 @@ describe("insert_data — identifier injection is rejected", () => {
     const res = await new InsertDataTool().run({ tableName: "dbo.Orders", data: { name: "John", age: 30 }, pool: {} });
     expect(res.success).toBe(true);
     const insertSql = h.state.queries[0];
-    expect(insertSql).toContain("INSERT INTO [dbo].[Orders] ([age], [name])"); // keys are sorted + quoted
+    expect(insertSql).toContain("INSERT INTO [AppDb].[dbo].[Orders] ([age], [name])"); // keys are sorted + quoted
     expect(insertSql).not.toContain("John");
     expect(h.state.inputs.map((i) => i.value)).toContain("John");
   });
