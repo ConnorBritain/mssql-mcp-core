@@ -2,6 +2,7 @@ import sql from "mssql";
 import { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { quoteName, quoteQualified, InvalidIdentifierError } from "../security/sqlIdentifier.js";
 import { tableReference, validateColumnNames } from "../security/columnPolicy.js";
+import { DATABASE_PROPERTY, DatabaseAccessError, resolveTargetTable, splitTableName } from "../security/targetTable.js";
 import {
   buildWhereClause,
   InvalidFilterError,
@@ -18,6 +19,8 @@ const NOOP_BINDABLE = { input: (_name: string, _value: unknown) => undefined } a
 interface TransactionOperation {
   type: "insert" | "update" | "delete";
   tableName: string;
+  /** Optional target database; same as a three-part tableName */
+  database?: string;
   /** Required for insert */
   data?: Record<string, any> | Record<string, any>[];
   /** Required for update */
@@ -56,6 +59,7 @@ export class ExecuteTransactionTool implements Tool {
               type: "string",
               description: "Target table name.",
             },
+            database: DATABASE_PROPERTY,
             data: {
               oneOf: [{ type: "object" }, { type: "array", items: { type: "object" } }],
               description: "Data for insert operations.",
@@ -109,6 +113,22 @@ export class ExecuteTransactionTool implements Tool {
       if (validation) return validation;
     }
 
+    // Resolve targets before the transaction opens: a database target needs a lookup query.
+    const tables: string[] = [];
+    try {
+      for (const op of operations as TransactionOperation[]) {
+        tables.push((await resolveTargetTable({ pool, environment, database: op.database }, op.tableName)).table);
+      }
+    } catch (e) {
+      if (e instanceof InvalidIdentifierError) {
+        return { success: false, message: e.message, error: "INVALID_REQUEST" };
+      }
+      if (e instanceof DatabaseAccessError) {
+        return { success: false, message: e.message, error: e.code };
+      }
+      return { success: false, message: `Transaction failed before it started: ${e}`, error: "TRANSACTION_FAILED" };
+    }
+
     const transaction = new sql.Transaction(pool);
     const results: any[] = [];
 
@@ -117,7 +137,7 @@ export class ExecuteTransactionTool implements Tool {
 
       for (let i = 0; i < operations.length; i++) {
         const op = operations[i] as TransactionOperation;
-        const result = await this.executeOperation(transaction, op, i);
+        const result = await this.executeOperation(transaction, op, i, tables[i]);
         results.push(result);
 
         if (!result.success) {
@@ -224,7 +244,7 @@ export class ExecuteTransactionTool implements Tool {
     // before the transaction opens, instead of throwing mid-transaction and surfacing as
     // TRANSACTION_FAILED after a wasted round-trip.
     try {
-      quoteQualified(op.tableName);
+      quoteQualified(splitTableName(op.tableName, op.database).table);
       if (op.type === "insert") {
         const records = Array.isArray(op.data) ? op.data : [op.data];
         if (records[0]) Object.keys(records[0]).forEach((k) => quoteName(k));
@@ -249,15 +269,16 @@ export class ExecuteTransactionTool implements Tool {
     transaction: sql.Transaction,
     op: TransactionOperation,
     index: number,
+    table: string,
   ): Promise<any> {
     try {
       switch (op.type) {
         case "insert":
-          return await this.executeInsert(transaction, op);
+          return await this.executeInsert(transaction, op, table);
         case "update":
-          return await this.executeUpdate(transaction, op);
+          return await this.executeUpdate(transaction, op, table);
         case "delete":
-          return await this.executeDelete(transaction, op);
+          return await this.executeDelete(transaction, op, table);
         default:
           return { success: false, message: `Unknown operation type: ${op.type}` };
       }
@@ -273,6 +294,7 @@ export class ExecuteTransactionTool implements Tool {
   private async executeInsert(
     transaction: sql.Transaction,
     op: TransactionOperation,
+    table: string,
   ): Promise<any> {
     const records = Array.isArray(op.data) ? op.data : [op.data!];
     if (records.length === 0) {
@@ -280,7 +302,6 @@ export class ExecuteTransactionTool implements Tool {
     }
 
     const columns = Object.keys(records[0]);
-    const table = quoteQualified(op.tableName);
     const safeColumns = columns.map(quoteName).join(", ");
     const request = transaction.request();
     const valueClauses: string[] = [];
@@ -308,8 +329,8 @@ export class ExecuteTransactionTool implements Tool {
   private async executeUpdate(
     transaction: sql.Transaction,
     op: TransactionOperation,
+    table: string,
   ): Promise<any> {
-    const table = quoteQualified(op.tableName);
     const request = transaction.request();
     const setClause = Object.keys(op.updates!)
       .map((key, index) => {
@@ -332,8 +353,8 @@ export class ExecuteTransactionTool implements Tool {
   private async executeDelete(
     transaction: sql.Transaction,
     op: TransactionOperation,
+    table: string,
   ): Promise<any> {
-    const table = quoteQualified(op.tableName);
     const request = transaction.request();
     const whereBody = buildWhereClause(request, op.filters, op.matchType ?? "all");
     const query = `DELETE FROM ${table} WHERE ${whereBody}`;

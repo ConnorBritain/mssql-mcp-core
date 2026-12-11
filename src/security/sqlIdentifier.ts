@@ -39,12 +39,7 @@ export function quoteName(raw: unknown): string {
   if (typeof raw !== "string") {
     throw new InvalidIdentifierError(raw, "must be a string");
   }
-  let name = raw.trim();
-
-  // Strip one layer of surrounding brackets if present, un-doubling `]]`.
-  if (name.length >= 2 && name.startsWith("[") && name.endsWith("]")) {
-    name = name.slice(1, -1).replace(/]]/g, "]");
-  }
+  const name = unbracket(raw);
 
   if (name.length === 0) {
     throw new InvalidIdentifierError(raw, "must not be empty");
@@ -93,12 +88,19 @@ export function assertSafeTypeSpec(raw: unknown): string {
   return raw.trim();
 }
 
-/** Split on `.` while treating `[...]` as opaque (dots inside brackets do not split). */
-function splitQualified(raw: string): string[] {
+/** Split on `.` while treating `[...]` as opaque (dots inside brackets do not split; `]]` is an escaped `]`). */
+export function splitQualified(raw: string): string[] {
   const parts: string[] = [];
   let current = "";
   let inBracket = false;
-  for (const ch of raw) {
+  const chars = [...raw];
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (inBracket && ch === "]" && chars[i + 1] === "]") {
+      current += "]]";
+      i++;
+      continue;
+    }
     if (ch === "[") {
       inBracket = true;
     } else if (ch === "]") {
@@ -113,4 +115,10 @@ function splitQualified(raw: string): string[] {
   }
   parts.push(current);
   return parts;
+}
+
+/** Trims a name part and strips one layer of surrounding brackets, un-doubling `]]`. */
+export function unbracket(part: string): string {
+  const name = part.trim();
+  return name.length >= 2 && name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1).replace(/]]/g, "]") : name;
 }
